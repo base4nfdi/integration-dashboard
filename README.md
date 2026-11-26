@@ -82,7 +82,7 @@ The dashboard mirrors the service websites: a build **overwrites source-backed c
 cp .env.example .env               # then set NOCODB_API_TOKEN, BASE_URL, PORT
 # First build on this machine (no base4nfdi-dashboard image yet):
 PREV_IMAGE=empty-prev docker compose up -d --build
-# Later rebuilds, including a content-only deploy on the production server:
+# Later rebuilds, including a content-only deploy:
 docker compose up -d --build
 # Weekly data refresh (also after NocoDB or public source changes):
 # CACHE_BUST=$(date +%s) docker compose up -d --build
@@ -116,7 +116,7 @@ All commands run from the repository root.
 
 ### Refresh the data
 
-This is the command to run after reviewers edit NocoDB, or whenever the site should pick up new entries from the public sources:
+This is the command to run after reviewers edit NocoDB, or whenever the site should pick up new entries from the public sources. Schedule it on the host that serves the site; see [Schedule the weekly refresh](#schedule-the-weekly-refresh).
 
 ```bash
 CACHE_BUST=$(date +%s) docker compose up -d --build
@@ -128,12 +128,54 @@ CACHE_BUST=$(date +%s) docker compose up -d --build
 > [!TIP]
 > **Logo downloads.** A `CACHE_BUST` rebuild still fetches NocoDB and source data. Partner and institution logo **files** are copied out of the image already on the machine (`base4nfdi-dashboard:latest`) and reused. A logo is downloaded when its URL is new, the file is missing, or you set `REFRESH_LOGOS=1`. The build log should show `downloaded=0` and no per-logo `[refresh]` lines. To force a full logo re-download (the image at the same URL was replaced), run `CACHE_BUST=$(date +%s) REFRESH_LOGOS=1 docker compose up -d --build`.
 
+### Schedule the weekly refresh
+
+Run the weekly fetch on the host that serves the site, as the account that owns the checkout and can run Docker without `sudo` (`docker` listed in `groups`). Monday at 08:00 in that host's timezone matches the index label "Refreshed every week".
+
+Cron starts with a minimal `PATH` and treats `%` as a newline, so keep the command in a script. Paths below use `/path/to/dashboard` for the checkout directory. Substitute the absolute path on that host. The script itself finds the checkout from its own location.
+
+```bash
+timedatectl          # 08:00 follows this timezone
+groups               # must include docker
+docker compose version
+```
+
+From the checkout:
+
+```bash
+cat > refresh-data.sh << 'EOF'
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export CACHE_BUST="$(date +%s)"
+docker compose up -d --build
+EOF
+chmod 755 refresh-data.sh
+```
+
+Run it once from a login shell and wait until it finishes. The log should contain `pipeline run id:` and a number, and `docker compose ps` should report **healthy**.
+
+```bash
+./refresh-data.sh
+```
+
+Cron does not start in the checkout, so the crontab entry uses absolute paths. Install it with `crontab -e` for the same account:
+
+```
+0 8 * * 1 flock -n /tmp/zola-dashboard-refresh.lock /path/to/dashboard/refresh-data.sh >> /path/to/dashboard/refresh-data.log 2>&1
+```
+
+`flock` skips the run when a build is still going. Build output, including fetch errors, goes to `refresh-data.log` in the checkout and does not appear in `docker compose logs`. Confirm with `crontab -l`.
+
+`refresh-data.sh` and `refresh-data.log` stay on the host. Do not commit them. A content deploy does not replace this job. `docker builder prune` still drops the cached fetch, so the next Monday run (or the next content build) fetches again.
+
 ### Which command when
 
 | Situation | Command |
 | --- | --- |
 | Hand-written page, template, or style changed | `docker compose up -d --build` |
 | NocoDB edited, or public sources changed | `CACHE_BUST=$(date +%s) docker compose up -d --build` |
+| Weekly refresh on the server | [Monday 08:00 crontab](#schedule-the-weekly-refresh) |
 | Partner or institution logo replaced at the same URL | `CACHE_BUST=$(date +%s) REFRESH_LOGOS=1 docker compose up -d --build` |
 | `scripts/` or `build.sh` changed | `docker compose up -d --build` (the fetch reruns because those files are its inputs) |
 | Token or another pipeline variable changed (`NOCODB_*`, `FETCH_*`, `REFRESH_LOGOS`) | `docker compose up -d --build` |
@@ -223,6 +265,7 @@ zola serve                   # live-reloading preview at http://127.0.0.1:1111
 - [ ] `NOCODB_API_TOKEN` is set, so the build uses live data
 - [ ] `preview = false` in `zola.toml`. While it is `true`, the header shows a *Preview* badge and search engines are asked not to index the site
 - [ ] Data refreshed with `CACHE_BUST=$(date +%s) docker compose up -d --build`, and `docker compose ps` reports **healthy**
+- [ ] The Monday 08:00 refresh is installed for the account that runs Docker ([schedule](#schedule-the-weekly-refresh))
 
 ## Safety
 

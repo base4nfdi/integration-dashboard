@@ -12,6 +12,10 @@ Thumbs.db
 
 node_modules/
 .env
+
+# Created on the host for the weekly refresh. Not part of this repository.
+refresh-data.sh
+refresh-data.log
 # .env.*
 
 audits/
