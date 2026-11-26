@@ -2,6 +2,6 @@
 template = "index.html"
 +++
 
-This dashboard provides an overview of selected integrations of Base4NFDI basic services within and beyond the NFDI. It showcases incubators and use cases — completed, ongoing, and in preparation — for services in the Integration and Ramp-up phases. It aims to inspire further integrations, facilitate knowledge exchange, and highlight opportunities for service providers, researchers, and research communities.
+This dashboard shows how NFDI consortia integrate the Base4NFDI basic services. It lists incubators and use cases — finished, running, and in preparation — for services in the Integration and Ramp-up phases.
 
 <!-- Browse [NFDI Articles](@/nfdi-articles.md) for nfdi.de news and success stories that mentions Base4NFDI or basic services. -->
