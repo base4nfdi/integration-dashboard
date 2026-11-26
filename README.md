@@ -56,7 +56,7 @@ flowchart LR
     B5 --> WEB
 ```
 
-Without a NocoDB token, the NocoDB step is skipped. If `static/data.json` is already present locally, the site is built from it. If it is missing, incubator pages and partner logos are skipped; set `NOCODB_API_TOKEN` to fill them. Either way, the build needs **outbound internet access** to fetch source pages, news, logos and fonts.
+Without a NocoDB token, the NocoDB step is skipped. If `static/data.json` is already present locally, the site is built from it. If it is missing, incubator pages and partner logos are skipped; set `NOCODB_API_TOKEN` to fill them. A data refresh needs **outbound internet access** to fetch source pages, news, logos and fonts. A later rebuild that only changes pages, templates, or styles reuses the data layer and does not fetch again.
 
 The full list of steps is in [scripts/README.md](scripts/README.md#when-the-dashboard-updates).
 
@@ -82,8 +82,10 @@ The dashboard mirrors the service websites: a build **overwrites source-backed c
 cp .env.example .env               # then set NOCODB_API_TOKEN, BASE_URL, PORT
 # First build on this machine (no base4nfdi-dashboard image yet):
 PREV_IMAGE=empty-prev docker compose up -d --build
-# Later rebuilds, including on the production server:
+# Later rebuilds, including a content-only deploy on the production server:
 docker compose up -d --build
+# Weekly data refresh (also after NocoDB or public source changes):
+# CACHE_BUST=$(date +%s) docker compose up -d --build
 docker compose ps                  # wait for "healthy"
 ```
 
@@ -121,7 +123,7 @@ CACHE_BUST=$(date +%s) docker compose up -d --build
 ```
 
 > [!TIP]
-> **Why `CACHE_BUST`?** Docker caches each build step. If no file in the repository changed, a plain `--build` reuses the previous pipeline run and ships **stale data**. A new `CACHE_BUST` value forces the pipeline to run again, while the Node and Zola toolchain layers stay cached. Check the build output for `pipeline run: <timestamp>`; if you see `CACHED` there instead, the data was not refreshed.
+> **Why `CACHE_BUST`?** The fetch is its own image layer. It reruns when `scripts/`, `build.sh`, or a pipeline build argument changes, or when `CACHE_BUST` is a new value. Edits under `content/`, `templates/`, `sass/`, and tracked `static/` (except `static/fonts/`) rebuild the site only and keep the previous `fetched_at`. The Node and Zola toolchain stays cached either way. In the build log, a skipped fetch is a pipeline step marked `CACHED` with no script output. The line `pipeline run id:` is printed only when that step runs. `pipeline run id: none` means it ran without `CACHE_BUST`. Pruning the BuildKit cache (`docker builder prune`) drops the fetch layer, so the next build fetches again.
 
 > [!TIP]
 > **Logo downloads.** A `CACHE_BUST` rebuild still fetches NocoDB and source data. Partner and institution logo **files** are copied out of the image already on the machine (`base4nfdi-dashboard:latest`) and reused. A logo is downloaded when its URL is new, the file is missing, or you set `REFRESH_LOGOS=1`. The build log should show `downloaded=0` and no per-logo `[refresh]` lines. To force a full logo re-download (the image at the same URL was replaced), run `CACHE_BUST=$(date +%s) REFRESH_LOGOS=1 docker compose up -d --build`.
@@ -130,9 +132,12 @@ CACHE_BUST=$(date +%s) docker compose up -d --build
 
 | Situation | Command |
 | --- | --- |
+| Hand-written page, template, or style changed | `docker compose up -d --build` |
 | NocoDB edited, or public sources changed | `CACHE_BUST=$(date +%s) docker compose up -d --build` |
 | Partner or institution logo replaced at the same URL | `CACHE_BUST=$(date +%s) REFRESH_LOGOS=1 docker compose up -d --build` |
-| After `git pull`, or after changing the token, `BASE_URL` or another build variable | `docker compose up -d --build` |
+| `scripts/` or `build.sh` changed | `docker compose up -d --build` (the fetch reruns because those files are its inputs) |
+| Token or another pipeline variable changed (`NOCODB_*`, `FETCH_*`, `REFRESH_LOGOS`) | `docker compose up -d --build` |
+| `BASE_URL` changed | `docker compose up -d --build` (site layer only) |
 | `PORT` changed, or the container was stopped | `docker compose up -d` |
 | Toolchain looks broken; rebuild everything from scratch | `docker compose build --no-cache && docker compose up -d` |
 
@@ -194,7 +199,7 @@ zola serve                   # live-reloading preview at http://127.0.0.1:1111
 
 - `./build.sh` reads `NOCODB_API_TOKEN` from the environment or from `.env`. **If a token is found, the [NocoDB writes](#what-a-build-writes-to-nocodb) happen locally too.** If you only want to work on templates or styles, leave the token empty.
 - Pipeline output under `data/sources/`, `data/parsed/`, `static/data.json`, `static/ref-directory.json`, `static/img/partner-logos/`, `static/img/ref-logos/`, and generated pages in `content/integrations/` (except the section indexes) is local build output. It is gitignored and must not be committed.
-- Extra arguments are passed to Zola, for example `./build.sh --base-url https://dashboard.example.org`.
+- Extra arguments are passed to Zola, for example `./build.sh --base-url https://dashboard.example.org`. `--pipeline-only` is the exception: it stops before Zola so the image can rebuild the site from the previous fetch.
 
 <details>
 <summary><b>Repository layout</b></summary>

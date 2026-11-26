@@ -11,8 +11,23 @@ need_cmd() {
   fi
 }
 
+# --pipeline-only runs the fetch and page generation, then stops before zola.
+# The image build uses that so a later layer can rebuild the site without
+# fetching again. Any other argument is passed through to `zola build`.
+pipeline_only=0
+zola_args=()
+for arg in "$@"; do
+  if [[ "$arg" == "--pipeline-only" ]]; then
+    pipeline_only=1
+  else
+    zola_args+=("$arg")
+  fi
+done
+
 need_cmd node
-need_cmd zola
+if [[ "$pipeline_only" -eq 0 ]]; then
+  need_cmd zola
+fi
 
 echo "==> Fetching integration source pages"
 node scripts/fetch-source-pages.mjs
@@ -86,6 +101,15 @@ else
   echo "Set NOCODB_API_TOKEN to fill incubator pages and logos." >&2
 fi
 
+if [[ "$pipeline_only" -eq 1 ]]; then
+  echo "==> Pipeline complete; site build skipped"
+  exit 0
+fi
+
 echo "==> Building site with Zola"
-zola build "$@"
+if [[ ${#zola_args[@]} -gt 0 ]]; then
+  zola build "${zola_args[@]}"
+else
+  zola build
+fi
 echo "==> Build complete"

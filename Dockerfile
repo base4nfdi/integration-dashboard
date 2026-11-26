@@ -35,24 +35,6 @@ FROM node:22-bookworm-slim AS builder
 
 ARG ZOLA_VERSION
 ARG TARGETARCH
-ARG BASE_URL=http://localhost:8080
-# Optional at build time. A token is required to fill incubator pages and logos.
-# Without it, the image still builds, and those pages stay empty.
-ARG NOCODB_API_TOKEN=
-ARG NOCODB_BASE_URL=
-ARG NOCODB_TABLE_ID=
-ARG NOCODB_VIEW_ID=
-ARG NOCODB_PAGE_SIZE=
-ARG NOCODB_USER_STORIES_TABLE_ID=
-ARG NOCODB_USER_STORIES_VIEW_ID=
-ARG NOCODB_REF_ENTITIES_TABLE_ID=
-ARG NOCODB_REF_ENTITIES_VIEW_ID=
-ARG NOCODB_PARTNERS_TABLE_ID=
-ARG NOCODB_PARTNERS_VIEW_ID=
-ARG FETCH_TIMEOUT_MS=
-ARG FETCH_RETRIES=
-# Set to 1 to re-download all partner and institution logos (default: reuse cache).
-ARG REFRESH_LOGOS=
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -69,13 +51,36 @@ RUN case "${TARGETARCH}" in \
     && zola --version
 
 WORKDIR /app
-COPY . .
-# Previous image's logos. Kept outside /app so COPY . . cannot drop them.
+
+# Pipeline inputs only. Pages, templates, and styles are copied after this
+# layer, so editing them rebuilds the site and leaves fetched data in place.
+# A new CACHE_BUST (or a change under scripts/ or build.sh) runs the fetch.
+COPY scripts/ scripts/
+COPY build.sh build.sh
+# Fonts are reused by cache-fonts. Kept with the pipeline inputs so a weekly
+# refresh does not download them again. Theme files are copied with the site.
+COPY static/fonts/ static/fonts/
+# Previous image's logos. Kept outside /app so later COPY steps cannot drop them.
 COPY --from=prev /seed/ /logo-seed/
 
-# The pipeline pulls live data, so an unchanged repo would otherwise hit the
-# layer cache and ship stale data. Pass a new value (e.g. a timestamp) to force
-# a fresh pipeline run without rebuilding the toolchain layers above.
+# Optional at build time. A token is required to fill incubator pages and logos.
+# Without it, the image still builds, and those pages stay empty.
+# Declared here so a token change reruns the fetch and not the toolchain above.
+ARG NOCODB_API_TOKEN=
+ARG NOCODB_BASE_URL=
+ARG NOCODB_TABLE_ID=
+ARG NOCODB_VIEW_ID=
+ARG NOCODB_PAGE_SIZE=
+ARG NOCODB_USER_STORIES_TABLE_ID=
+ARG NOCODB_USER_STORIES_VIEW_ID=
+ARG NOCODB_REF_ENTITIES_TABLE_ID=
+ARG NOCODB_REF_ENTITIES_VIEW_ID=
+ARG NOCODB_PARTNERS_TABLE_ID=
+ARG NOCODB_PARTNERS_VIEW_ID=
+ARG FETCH_TIMEOUT_MS=
+ARG FETCH_RETRIES=
+# Set to 1 to re-download all partner and institution logos (default: reuse cache).
+ARG REFRESH_LOGOS=
 ARG CACHE_BUST=
 
 # Empty Compose build args must not override script defaults (?? ignores only null/undefined).
@@ -83,7 +88,7 @@ ARG CACHE_BUST=
 # then overlay the BuildKit cache. Write the cache back after a successful build.
 RUN --mount=type=cache,id=base4nfdi-logos,target=/logo-cache,sharing=locked \
     set -eu; \
-    echo "pipeline run: ${CACHE_BUST:-cached}"; \
+    echo "pipeline run id: ${CACHE_BUST:-none}"; \
     for var in NOCODB_API_TOKEN NOCODB_BASE_URL NOCODB_TABLE_ID NOCODB_VIEW_ID NOCODB_PAGE_SIZE \
                NOCODB_USER_STORIES_TABLE_ID NOCODB_USER_STORIES_VIEW_ID \
                NOCODB_REF_ENTITIES_TABLE_ID NOCODB_REF_ENTITIES_VIEW_ID \
@@ -112,7 +117,8 @@ RUN --mount=type=cache,id=base4nfdi-logos,target=/logo-cache,sharing=locked \
       cp -a /logo-cache/partner-logos/. static/img/partner-logos/; \
     fi; \
     echo "logo files ready: $(find static/img/ref-logos static/img/partner-logos -type f 2>/dev/null | wc -l)"; \
-    ./build.sh --base-url "${BASE_URL}"; \
+    chmod +x build.sh; \
+    ./build.sh --pipeline-only; \
     mkdir -p /logo-cache/ref-logos /logo-cache/partner-logos; \
     if [ -f static/ref-directory.json ]; then \
       cp static/ref-directory.json /logo-cache/ref-directory.json; \
@@ -123,6 +129,22 @@ RUN --mount=type=cache,id=base4nfdi-logos,target=/logo-cache,sharing=locked \
     if [ -d static/img/partner-logos ]; then \
       cp -a static/img/partner-logos/. /logo-cache/partner-logos/; \
     fi
+
+# Site sources. Copied into a side directory, then overlaid, so generated
+# integration pages, data/parsed, static/data.json, and cached logos stay.
+COPY content/ /site/content/
+COPY static/ /site/static/
+COPY templates/ templates/
+COPY sass/ sass/
+COPY data/basic-service-websites.json data/basic-service-websites.json
+COPY zola.toml zola.toml
+
+ARG BASE_URL=http://localhost:8080
+RUN set -eu; \
+    mkdir -p content static; \
+    cp -a /site/content/. content/; \
+    cp -a /site/static/. static/; \
+    zola build --base-url "${BASE_URL}"
 
 # ---------------------------------------------------------------------------
 # Runtime: nginx serves the static site
